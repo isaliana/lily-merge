@@ -1,0 +1,15 @@
+.venv/
+dist/
+build/_work/
+build/Output/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.DS_Store
+demo/*/合并结果*/
+release/
+*.egg-info/
+
+# Real client statements must never be committed. Keep them here (ignored);
+# input/ holds anonymized samples only.
+private/

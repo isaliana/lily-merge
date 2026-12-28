@@ -1,0 +1,120 @@
+name: build-windows
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version shown in the installer filename"
+        required: false
+        default: "0.1.0"
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          pip install PySide6 pyinstaller pytest pillow
+
+      - name: Regenerate brand assets
+        run: python tools/prepare_assets.py
+
+      - name: Run tests
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: python -m pytest tests/ -q
+
+      - name: Build with PyInstaller
+        run: pyinstaller build/sijia_merge.spec --distpath dist --workpath build/_work --noconfirm
+
+      - name: Smoke-test the frozen app
+        shell: pwsh
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          $p = Start-Process -FilePath "dist\SijiaMerge\SijiaMerge.exe" -PassThru
+          Start-Sleep -Seconds 12
+          if ($p.HasExited) {
+            Write-Error "Frozen app exited immediately (exit code $($p.ExitCode))"
+            exit 1
+          }
+          Stop-Process -Id $p.Id -Force
+          Write-Host "Frozen app started and stayed running."
+
+      - name: Merge real files through the frozen exe
+        shell: pwsh
+        run: |
+          python tools/make_demo_files.py
+          New-Item -ItemType Directory -Force -Path ci_out | Out-Null
+
+          # SijiaMerge.exe is a GUI-subsystem binary (--windowed), and PowerShell's `&`
+          # does not block on those — an earlier attempt checked for the output file
+          # before the process had finished. Start-Process -Wait is the reliable form.
+          function Invoke-Merge($ParentPath, $SubPath, $OutPath) {
+            $proc = Start-Process -FilePath "dist\SijiaMerge\SijiaMerge.exe" `
+              -ArgumentList @("--parent", $ParentPath, "--sub", $SubPath, "--out", $OutPath) `
+              -NoNewWindow -Wait -PassThru
+            if ($proc.ExitCode -ne 0) {
+              Write-Error "merge exited $($proc.ExitCode) for $OutPath"; exit 1
+            }
+            if (-not (Test-Path $OutPath)) {
+              Write-Error "merge reported success but wrote no file at $OutPath"; exit 1
+            }
+            Write-Host "  ok $OutPath ($((Get-Item $OutPath).Length) bytes)"
+          }
+
+          # The pair Lily actually sent: .xls parent + .xlsx subsidiary. Proves openpyxl
+          # is really bundled and working, which a GUI launch never exercises.
+          Invoke-Merge "demo\新格式-母公司\现金流量表季报.xls" `
+                       "demo\新格式-子公司\现金流量表季报.xlsx" `
+                       "ci_out\mixed.xls"
+
+          # An .xlsx parent, which exercises the openpyxl write backend.
+          Invoke-Merge "demo\新格式-子公司\现金流量表季报.xlsx" `
+                       "demo\新格式-母公司\现金流量表季报.xls" `
+                       "ci_out\parent.xlsx"
+
+      - name: Resolve version
+        id: version
+        shell: pwsh
+        run: |
+          if ($env:GITHUB_REF -like "refs/tags/v*") {
+            $v = $env:GITHUB_REF -replace "refs/tags/v", ""
+          } elseif ("${{ github.event.inputs.version }}" -ne "") {
+            $v = "${{ github.event.inputs.version }}"
+          } else {
+            $v = "0.1.0"
+          }
+          "value=$v" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          Write-Host "version = $v"
+
+      - name: Build the installer
+        uses: Minionguyjpro/Inno-Setup-Action@v1.2.6
+        with:
+          path: build/installer.iss
+          options: /DAppVersion=${{ steps.version.outputs.value }}
+
+      - name: Upload installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: SijiaMerge-installer
+          path: build/Output/*.exe
+          if-no-files-found: error
+
+      - name: Upload portable folder
+        uses: actions/upload-artifact@v4
+        with:
+          name: SijiaMerge-portable
+          path: dist/SijiaMerge/
+          if-no-files-found: error
