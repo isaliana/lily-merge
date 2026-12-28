@@ -91,3 +91,8 @@ build/        PyInstaller spec, Inno Setup script, Windows build script
 
 [`PLAN.md`](PLAN.md) holds the design notes. It records every assumption about the export
 format, why it holds, and the bugs found along the way.
+
+## License
+
+[MIT](LICENSE). The 思佳财务咨询公司 name and Sj logo are the firm's branding and are used here
+with its permission.
